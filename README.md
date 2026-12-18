@@ -9,6 +9,9 @@ This is v2, rewritten for UniFi OS gateways (we run it on UXG-Pros, UniFi OS 6, 
 fork of [jaysoffian/eap_proxy](https://github.com/jaysoffian/eap_proxy), which is archived. v1 (tag `v1.1.0`) keeps
 upstream's EdgeOS support; use that, or upstream, on an EdgeRouter or USG.
 
+**No Python on your router?** [eap-proxy-rs](https://github.com/cinderblock/eap-proxy-rs) is a native port of v2: one
+static binary for most router CPUs, with the same relay rules and status file. It hasn't run on real hardware yet.
+
 ## What it does
 
 - Relays EAPOL between `WAN_PORT` (the fiber or ONT) and `ROUTER_PORT` (the AT&T gateway's WAN port).
