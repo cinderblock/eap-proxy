@@ -339,6 +339,82 @@ def make_logger(debug):
 ### The proxy
 
 
+class RouterPower:
+    """Switch the AT&T gateway's power with the user's command, "CMD on" or
+    "CMD off": off once the WAN has been up for a while, on when it goes down.
+    The command runs in the background, so a slow one never holds up the relay."""
+
+    RETRY = 30.0  # seconds to wait after a failure
+    TIMEOUT = 30.0  # kill a command that runs longer
+    POLL = 0.1
+
+    def __init__(self, cmd, off_after, log):
+        self.cmd, self.off_after, self.log = cmd, off_after, log
+        self.up_since = None
+        self.state = None  # what the last successful command set
+        self.proc = self.want = self.started = None
+        self.retry_at = 0.0
+
+    def wanted(self, now):
+        """"on", "off", or None to leave it alone (the WAN is up, but not for
+        long enough)."""
+        if self.up_since is None:
+            return "on"
+        return "off" if now - self.up_since >= self.off_after else None
+
+    def tick(self, wan_up):
+        """Collect a finished command, or start the next one if it's due.
+        Returns (switched_to, error), each None when there's nothing to say."""
+        now = time.monotonic()
+        if not wan_up:
+            self.up_since = None
+        elif self.up_since is None:
+            self.up_since = now
+        if self.proc:
+            return self.collect(now)
+        want = self.wanted(now)
+        if want in (None, self.state) or now < self.retry_at:
+            return None, None
+        self.log.info(
+            "%s: turning the AT&T gateway %s (%s %s)",
+            "WAN down" if want == "on" else "WAN up long enough", want, self.cmd, want,
+        )  # fmt: skip
+        try:
+            self.proc = subprocess.Popen([self.cmd, want], stdin=subprocess.DEVNULL)
+        except OSError as ex:
+            self.retry_at = now + self.RETRY
+            return None, "can't run %s: %s" % (self.cmd, ex.strerror)
+        self.state, self.want, self.started = None, want, now
+        return None, None
+
+    def collect(self, now):
+        code = self.proc.poll()
+        if code is None:
+            if now - self.started < self.TIMEOUT:
+                return None, None
+            self.proc.kill()
+            self.proc.wait()
+            why = "didn't finish in %d s" % self.TIMEOUT
+        else:
+            why = "failed (exit status %d)" % code if code else None
+        self.proc = None
+        if why:
+            self.retry_at = now + self.RETRY
+            return None, "%s %s %s" % (self.cmd, self.want, why)
+        self.state = self.want
+        return self.want, None
+
+    def wait(self):
+        """How many seconds may pass before the next tick matters."""
+        now = time.monotonic()
+        if self.proc:
+            return self.POLL
+        want = self.wanted(now)
+        if want is None:
+            return self.up_since + self.off_after - now
+        return float("inf") if want == self.state else max(0.0, self.retry_at - now)
+
+
 class EAPProxy:
     # pylint:disable=too-many-instance-attributes
 
@@ -355,6 +431,9 @@ class EAPProxy:
         self.last_relay = None
         self.last_success = None
         self.status_dirty = True
+        self.power = None
+        if args.router_power:
+            self.power = RouterPower(args.router_power, args.router_off_after, log)
 
     ## WAN state
 
@@ -442,6 +521,21 @@ class EAPProxy:
         self.check_wan()
         self.check_mac()
 
+    ## The AT&T gateway's power
+
+    def switch_power(self):
+        if not self.power:
+            return
+        before = self.power.state
+        switched, error = self.power.tick(self.wan["up"])
+        if self.power.state != before:
+            self.status_dirty = True
+        if switched:
+            self.log.info("the AT&T gateway is %s", switched)
+            self.set_warning("router-power", None)
+        elif error:
+            self.set_warning("router-power", "switching the AT&T gateway's power: " + error)
+
     ## Status
 
     def write_status(self):
@@ -455,6 +549,7 @@ class EAPProxy:
             "router_port": self.args.router_port,
             "wan": self.wan,
             "router_mac": self.router_mac,
+            "router_power": self.power.state if self.power else None,
             "last_relay": self.last_relay,
             "last_success": self.last_success,
             "warnings": sorted(self.warnings.values()),
@@ -529,6 +624,7 @@ class EAPProxy:
             __version__, args.wan_port, args.router_port,
         )  # fmt: skip
         self.periodic_checks()
+        self.switch_power()
         self.write_status()
         systemd.notify("READY=1")
         next_check = time.monotonic() + args.check_interval
@@ -536,6 +632,8 @@ class EAPProxy:
             timeout = next_check - time.monotonic()
             if systemd.watchdog_interval:
                 timeout = min(timeout, systemd.watchdog_interval)
+            if self.power:
+                timeout = min(timeout, self.power.wait())
             for fd, event in poll.poll(max(0, int(timeout * 1000))):
                 if event & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
                     raise OSError("poll event %#x on fd %d" % (event, fd))
@@ -543,6 +641,7 @@ class EAPProxy:
             if time.monotonic() >= next_check:
                 self.periodic_checks()
                 next_check = time.monotonic() + args.check_interval
+            self.switch_power()
             self.write_status()
             systemd.watchdog()
 
@@ -574,6 +673,14 @@ def parse_args(argv=None):
                    help="relay EAPOL-Logoff from the AT&T gateway (it ends the session)")
     p.add_argument("--check-interval", type=float, default=30, metavar="SECONDS",
                    help="how often to check the WAN and the ports (default 30)")
+    p.add_argument("--router-power", metavar="CMD",
+                   help="switch the AT&T gateway's power with this program, run as "
+                   "'CMD on' or 'CMD off' (no shell): off once the WAN has been up "
+                   "for --router-off-after, on as soon as it's down. An outage then "
+                   "also waits for the AT&T gateway to boot")
+    p.add_argument("--router-off-after", type=float, default=600, metavar="SECONDS",
+                   help="how long the WAN must stay up before --router-power turns "
+                   "the AT&T gateway off (default 600)")
     p.add_argument("--status-file", default=DEFAULT_STATUS_FILE, metavar="PATH",
                    help="where to write the status JSON (default %(default)s); "
                    "empty to skip")

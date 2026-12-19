@@ -327,6 +327,62 @@ class Integration(unittest.TestCase):
         self.assertEqual(status["last_relay"]["frame"], "EAP packet Success id 7")
         self.assertEqual(status["warnings"], [])
 
+    def power_script(self, body=""):
+        """A --router-power command that appends its argument to a file."""
+        log = os.path.join(self.tmp.name, self._testMethodName + ".power")
+        path = log + ".sh"
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\necho \"$1\" >> '%s'\n%s\n" % (log, body))
+        os.chmod(path, 0o755)
+
+        def ran():
+            try:
+                with open(log) as f:
+                    return f.read().split()
+            except FileNotFoundError:
+                return []
+
+        return path, ran
+
+    def test_router_power_follows_the_wan(self):
+        path, ran = self.power_script()
+        self.start("--router-power", path, "--router-off-after", "1")
+        self.wait_for("the AT&T gateway is on")
+        self.read_status(until=lambda s: s["router_power"] == "on")
+        self.wan_up()
+        self.wait_for("WAN up: wan0")
+        self.assertEqual(ran(), ["on"])  # not off yet: the WAN has only just come up
+        self.wait_for("the AT&T gateway is off")
+        self.read_status(until=lambda s: s["router_power"] == "off")
+        self.lines = []
+        run("ip", "addr", "flush", "dev", "wan0")
+        self.wait_for("the AT&T gateway is on")
+        self.assertEqual(ran(), ["on", "off", "on"])
+
+    def test_router_power_failure_warns_and_relay_goes_on(self):
+        path, _ = self.power_script("exit 3")
+        self.start("--router-power", path)
+        self.wait_for("switching the AT&T gateway's power:")
+        status = self.read_status(until=lambda s: s["warnings"])
+        self.assertIsNone(status["router_power"])
+        self.assert_relayed("bgw0", "nid0", eap_start())
+
+    def test_slow_router_power_does_not_hold_up_the_relay(self):
+        path, _ = self.power_script("exec sleep 5")
+        self.start("--router-power", path)
+        self.wait_for("turning the AT&T gateway on")
+        self.assert_relayed("bgw0", "nid0", eap_start())
+
+    def test_gateway_powered_off_has_no_link(self):
+        self.addCleanup(run, "ip", "link", "set", "bgw0", "up")
+        self.start()
+        run("ip", "link", "set", "bgw0", "down")  # rtr0 loses carrier
+        self.sock("nid0").send(eap_request_identity())
+        self.wait_for("Request id 7")
+        run("ip", "link", "set", "bgw0", "up")
+        time.sleep(0.5)
+        self.assert_relayed("bgw0", "nid0", eap_start())
+
     def test_systemd_ready_and_watchdog(self):
         path = os.path.join(self.tmp.name, "notify")
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)

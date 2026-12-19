@@ -72,6 +72,8 @@ python3 -I eap_proxy.py [options] WAN_PORT ROUTER_PORT
 | `--relay-always`           | off                           | relay the AT&T gateway's frames even while the WAN is up     |
 | `--relay-logoff`           | off                           | relay EAPOL-Logoff (it ends AT&T's session)                  |
 | `--check-interval SECONDS` | 30                            | how often to recheck the WAN, the bridge and the MAC         |
+| `--router-power CMD`       | off                           | switch the AT&T gateway's power: see below                   |
+| `--router-off-after SECONDS` | 600                         | how long the WAN must be up before it's turned off           |
 | `--status-file PATH`       | `/run/eap_proxy/status.json`  | status JSON; empty to skip                                   |
 | `--promiscuous`            | off                           | promiscuous mode instead of joining the EAPOL group address |
 | `--debug`, `--debug-packets` | off                         | more logging; `--debug-packets` adds each frame in hex       |
@@ -82,6 +84,16 @@ and `--run-as` are gone; using one prints what replaced it.
 **An empty log is the healthy state** apart from the WAN state at startup: the AT&T gateway only talks while the link
 is coming up, and its frames are dropped while the WAN is up.
 
+### Turning the AT&T gateway off
+
+With the AT&T gateway on a switched outlet (a UXG-Pro has one built in), `--router-power CMD` runs `CMD off` once the
+WAN has been up for `--router-off-after`, and `CMD on` as soon as it's down. `CMD` is your own program: it switches the
+outlet and exits 0. A failure is a warning, and it's retried.
+
+- **Outages last longer:** AT&T wants a new login after a link loss, and the AT&T gateway has to boot first.
+- **`CMD` must work while the WAN is down.** Don't go through a cloud service.
+- **Nothing turns it back on** if you stop the proxy or drop the option while it's off. Do that yourself.
+
 ### Status file
 
 `/run/eap_proxy/status.json` is rewritten whenever something changes:
@@ -91,6 +103,7 @@ is coming up, and its frames are dropped while the WAN is up.
  "version": "2.0.0",
  "wan": {"up": true, "dev": "eth2.2", "address": "203.0.113.10", "gateway": "203.0.113.1", "table": "201.eth2.2"},
  "router_mac": "02:11:11:11:11:11",
+ "router_power": null,
  "last_relay": {"at": 1794700000.0, "from": "eth2", "to": "eth1", "frame": "EAP packet Success id 7"},
  "last_success": 1794700000.0,
  "warnings": []
