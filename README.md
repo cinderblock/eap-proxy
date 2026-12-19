@@ -90,6 +90,7 @@ With the AT&T gateway on a switched outlet (a UXG-Pro has one built in), `--rout
 WAN has been up for `--router-off-after`, and `CMD on` as soon as it's down. `CMD` is your own program: it switches the
 outlet and exits 0. A failure is a warning, and it's retried.
 
+- **UXG-Pro:** use `uxg-outlet.sh`, which switches the built-in outlet from the gateway itself.
 - **Outages last longer:** AT&T wants a new login after a link loss, and the AT&T gateway has to boot first.
 - **`CMD` must work while the WAN is down.** Don't go through a cloud service.
 - **Nothing turns it back on** if you stop the proxy or drop the option while it's off. Do that yourself.
