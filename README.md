@@ -74,7 +74,7 @@ python3 -I eap_proxy.py [options] WAN_PORT ROUTER_PORT
 | `--relay-logoff`           | off                           | relay EAPOL-Logoff (it ends AT&T's session)                  |
 | `--check-interval SECONDS` | 30                            | how often to recheck the WAN, the bridge and the MAC         |
 | `--router-power CMD`       | off                           | switch the AT&T gateway's power: see below                   |
-| `--router-off-after SECONDS` | 600                         | how long the WAN must be up before it's turned off           |
+| `--router-off-after SECONDS` | 600                         | how long the WAN must stay up before the gateway goes off    |
 | `--status-file PATH`       | `/run/eap_proxy/status.json`  | status JSON; empty to skip                                   |
 | `--promiscuous`            | off                           | promiscuous mode instead of joining the EAPOL group address |
 | `--debug`, `--debug-packets` | off                         | more logging; `--debug-packets` adds each frame in hex       |
@@ -88,10 +88,13 @@ is coming up, and its frames are dropped while the WAN is up.
 ### Turning the AT&T gateway off
 
 With the AT&T gateway on a switched outlet (a UXG-Pro has one built in), `--router-power CMD` runs `CMD off` once the
-WAN has been up for `--router-off-after`, and `CMD on` as soon as it's down. `CMD` is your own program: it switches the
-outlet and exits 0. A failure is a warning, and it's retried.
+WAN has stayed up for `--router-off-after` (default 600 s), and `CMD on` once a WAN check finds it down (every 30 s by
+default). `CMD` is the path of your own program, with no arguments. It runs in the background, without a shell, and must
+exit 0 within 30 s. A failure or timeout raises a warning and is retried after 30 s.
 
-- **UXG-Pro:** use `uxg-outlet.sh`, which switches the built-in outlet from the gateway itself.
+- **UXG-Pro (untested on real hardware):** `uxg-outlet.sh` switches the built-in outlet locally through
+  `ubios-udapi-client` and `jq`, without needing the WAN or the controller. Copy it to `/data/eap_proxy/`, `chmod +x`
+  it, and pass its full path to `--router-power`.
 - **Outages last longer:** AT&T wants a new login after a link loss, and the AT&T gateway has to boot first.
 - **`CMD` must work while the WAN is down.** Don't go through a cloud service.
 - **Nothing turns it back on** if you stop the proxy or drop the option while it's off. Do that yourself.
